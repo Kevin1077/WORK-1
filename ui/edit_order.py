@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 from ui.theme   import COLORS, FONTS, STATUS_LIST
 
 PAYMENT_METHODS = ["Cash", "GPay", "Unpaid"]
-from ui.widgets import make_btn, make_entry, ScrollableFrame, center_window
+from ui.widgets import make_btn, make_entry, make_phone_entry, is_digits_only, ScrollableFrame, center_window
 
 try:
     from tkcalendar import DateEntry
@@ -215,7 +215,8 @@ class EditOrderPopup(tk.Toplevel):
         r0.pack(fill="x", pady=4)
         lbl(r0, "Phone")
         self._phone_var = tk.StringVar()
-        make_entry(r0, textvariable=self._phone_var, width=18).pack(side="left", ipady=5)
+        self._phone_entry = make_phone_entry(r0, textvariable=self._phone_var, width=18)
+        self._phone_entry.pack(side="left", ipady=5)
 
         # Name | Place
         r1 = tk.Frame(cust_card, bg=COLORS["card_bg"])
@@ -401,6 +402,20 @@ class EditOrderPopup(tk.Toplevel):
     # ── Save ──────────────────────────────────────────────────────────────────
 
     def _save(self):
+        phone = self._phone_var.get().strip()
+        if not phone:
+            messagebox.showwarning("Validation", "Phone number is required.", parent=self)
+            self._phone_entry.focus_set()
+            return
+        if not is_digits_only(phone):
+            messagebox.showwarning(
+                "Validation",
+                "Phone number must contain only numbers (0-9).",
+                parent=self
+            )
+            self._phone_entry.focus_set()
+            return
+
         name = self._name_var.get().strip()
         if not name:
             messagebox.showwarning("Validation", "Customer name is required.", parent=self)
@@ -432,7 +447,7 @@ class EditOrderPopup(tk.Toplevel):
         try:
             db.update_customer(
                 cid, name,
-                self._phone_var.get().strip(),
+                phone,
                 self._place_var.get().strip(),
                 self._address_var.get().strip()
             )

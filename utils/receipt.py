@@ -377,7 +377,7 @@ def _build_whatsapp_receipt_image(order_data: dict) -> Image.Image:
         qty         = max(1, int(item.get("quantity", 1)))
         rate        = float(item.get("price_per_unit", 0))
         item_notes  = (item.get("item_notes") or "").strip()
-        particulars = cloth_type + " DC" if not cloth_type.endswith(" DC") else cloth_type
+        particulars = cloth_type
 
         for _ in range(qty):
             # Use _garment_index if present (paginated synthetic items), else use counter

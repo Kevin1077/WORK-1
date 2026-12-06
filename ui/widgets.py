@@ -84,6 +84,26 @@ def make_entry(parent, textvariable=None, width=20, **kw):
     return e
 
 
+def _validate_digits_only(action, inserted):
+    """Allow only ASCII digits (0-9) on user inserts; allow deletes and programmatic sets."""
+    if action != "1":
+        return True
+    return len(inserted) > 0 and all("0" <= ch <= "9" for ch in inserted)
+
+
+def is_digits_only(value: str) -> bool:
+    """Return True if value is non-empty and contains only ASCII digits (0-9)."""
+    return bool(value) and all("0" <= ch <= "9" for ch in value)
+
+
+def make_phone_entry(parent, textvariable=None, width=20, **kw):
+    """Create a styled Entry that only allows numeric digits (0-9) to be typed or inserted."""
+    entry = make_entry(parent, textvariable=textvariable, width=width, **kw)
+    vcmd = (entry.register(_validate_digits_only), "%d", "%S")
+    entry.config(validate="key", validatecommand=vcmd)
+    return entry
+
+
 def make_label(parent, text="", style="default", **kw):
     font_map = {
         "default":  FONTS["default"],

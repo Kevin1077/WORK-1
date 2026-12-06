@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 PAYMENT_METHODS = ["Cash", "GPay", "Unpaid"]
 
 from ui.theme   import COLORS, FONTS
-from ui.widgets import make_btn, make_entry, ScrollableFrame, center_window
+from ui.widgets import make_btn, make_entry, make_phone_entry, is_digits_only, ScrollableFrame, center_window
 
 try:
     from tkcalendar import DateEntry
@@ -388,7 +388,7 @@ class NewOrderFrame(tk.Frame):
                  width=14, anchor="w").pack(side="left")
 
         self._phone_var = tk.StringVar()
-        self._phone_entry = make_entry(ph_row, textvariable=self._phone_var, width=18)
+        self._phone_entry = make_phone_entry(ph_row, textvariable=self._phone_var, width=18)
         self._phone_entry.pack(side="left", padx=(0, 10), ipady=5)
         self._phone_entry.bind("<Return>", lambda e: self._lookup_customer())
 
@@ -774,6 +774,15 @@ class NewOrderFrame(tk.Frame):
         name  = self._name_var.get().strip()
         if not phone:
             messagebox.showwarning("Validation", "Phone number is required.", parent=self)
+            self._phone_entry.focus_set()
+            return
+        if not is_digits_only(phone):
+            messagebox.showwarning(
+                "Validation",
+                "Phone number must contain only numbers (0-9).",
+                parent=self
+            )
+            self._phone_entry.focus_set()
             return
         if not name:
             messagebox.showwarning("Validation", "Customer name is required.", parent=self)

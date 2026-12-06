@@ -17,6 +17,7 @@ class OrderDetailsPopup(tk.Toplevel):
         self.refresh_cb = refresh_cb
         self._order     = None
         self._scroll    = None
+        self._unit_vars = []
 
         self.title(f"Order #{order_id} — Étoffe Laundry")
         self.configure(bg=COLORS["bg"])
@@ -207,10 +208,34 @@ class OrderDetailsPopup(tk.Toplevel):
         # Header row
         hdr_row = tk.Frame(tbl_frame, bg=COLORS["table_header"])
         hdr_row.pack(fill="x")
-        for text, w in [("S.No", 40), ("Cloth Type", 130), ("Qty", 40), ("Price/Unit (₹)", 100), ("Subtotal (₹)", 100), ("Remarks", 110), ("Return Status (per unit)", 200)]:
+        for text, w in [("S.No", 40), ("Cloth Type", 130), ("Qty", 40), ("Price/Unit (₹)", 100), ("Subtotal (₹)", 100), ("Remarks", 110)]:
             tk.Label(hdr_row, text=text, bg=COLORS["table_header"],
                      fg=COLORS["accent"], font=FONTS["small_bold"],
                      width=w // 10, anchor="w", padx=8, pady=6).pack(side="left")
+
+        ret_hdr = tk.Frame(hdr_row, bg=COLORS["table_header"])
+        ret_hdr.pack(side="left", fill="x", expand=True)
+        tk.Label(ret_hdr, text="Return Status (per unit)", bg=COLORS["table_header"],
+                 fg=COLORS["accent"], font=FONTS["small_bold"],
+                 anchor="w", padx=8, pady=6).pack(side="left")
+
+        self._select_all_var = tk.BooleanVar(value=False)
+        self._select_all_cb = tk.Checkbutton(
+            ret_hdr,
+            text="Select All",
+            variable=self._select_all_var,
+            command=self._toggle_select_all,
+            bg=COLORS["table_header"],
+            fg=COLORS["text"],
+            selectcolor=COLORS["input_bg"],
+            activebackground=COLORS["table_header"],
+            activeforeground=COLORS["text"],
+            font=FONTS["small_bold"],
+            cursor="hand2",
+        )
+        self._select_all_cb.pack(side="left", padx=(6, 8), pady=4)
+
+        self._unit_vars = []
 
         # Item rows
         for i, item in enumerate(o.get("items", []), start=1):
@@ -240,10 +265,12 @@ class OrderDetailsPopup(tk.Toplevel):
                 uid   = unit["unit_id"]
                 u_num = unit["unit_number"]
                 chk_var = tk.BooleanVar(value=bool(unit.get("returned", 0)))
+                self._unit_vars.append(chk_var)
 
                 def _make_cmd(uid_, v_):
                     def _cmd():
                         db.update_unit_returned(uid_, v_.get())
+                        self._sync_select_all()
                     return _cmd
 
                 cb = tk.Checkbutton(
@@ -260,6 +287,11 @@ class OrderDetailsPopup(tk.Toplevel):
                 else:
                     cb.pack(side="left", padx=(0, 6))
 
+        if self._unit_vars:
+            self._sync_select_all()
+        else:
+            self._select_all_cb.config(state="disabled")
+
         # Total row
         total_row = tk.Frame(tbl_frame, bg=COLORS["accent"])
         total_row.pack(fill="x")
@@ -269,6 +301,20 @@ class OrderDetailsPopup(tk.Toplevel):
         tk.Label(total_row, text=f"₹{o['total_amount']:.2f}",
                  bg=COLORS["accent"], fg=COLORS["card_bg"],
                  font=FONTS["large"]).pack(side="right", padx=20)
+
+    def _toggle_select_all(self):
+        """Set all unit return checkboxes for this order and persist to the database."""
+        if not self._unit_vars:
+            return
+        checked = self._select_all_var.get()
+        for var in self._unit_vars:
+            var.set(checked)
+        db.update_order_units_returned(self.order_id, checked)
+
+    def _sync_select_all(self):
+        """Update the Select All checkbox state to match all individual unit checkboxes."""
+        if hasattr(self, "_select_all_var") and self._unit_vars:
+            self._select_all_var.set(all(v.get() for v in self._unit_vars))
 
     # ── Button handlers ────────────────────────────────────────────────────────
 

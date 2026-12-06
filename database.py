@@ -370,6 +370,17 @@ def update_item_returned(item_id: int, returned: bool):
         conn.execute("UPDATE order_item_units SET returned=? WHERE item_id=?", (val, item_id))
 
 
+def update_order_units_returned(order_id: int, returned: bool):
+    """Set the returned flag for all individual units in an order."""
+    val = 1 if returned else 0
+    with get_connection() as conn:
+        conn.execute(
+            "UPDATE order_item_units SET returned=? "
+            "WHERE item_id IN (SELECT item_id FROM order_items WHERE order_id=?)",
+            (val, order_id),
+        )
+
+
 def are_all_items_returned(order_id: int) -> bool:
     """Return True if all individual units in the order are marked as returned."""
     with get_connection() as conn:

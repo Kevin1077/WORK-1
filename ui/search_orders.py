@@ -3,10 +3,17 @@ ui/search_orders.py — Search orders by order number, customer name, phone, or 
 """
 import tkinter as tk
 from tkinter import ttk, messagebox
+from datetime import datetime, timedelta
 
 from ui.theme   import COLORS, FONTS, STATUS_COLORS, STATUS_LIST
-from ui.widgets import make_btn, make_entry, build_tree
+from ui.widgets import make_btn, make_entry, make_phone_entry, build_tree
 import database as db
+
+try:
+    from tkcalendar import DateEntry
+    HAS_CAL = True
+except ImportError:
+    HAS_CAL = False
 
 
 class SearchOrdersFrame(tk.Frame):
@@ -105,7 +112,7 @@ class SearchOrdersFrame(tk.Frame):
                  fg=COLORS["text_dim"], font=("Segoe UI", 13)).pack(side="left", padx=(0, 8))
 
         self._phone_var = tk.StringVar()
-        self._phone_entry = make_entry(prow, textvariable=self._phone_var, width=30)
+        self._phone_entry = make_phone_entry(prow, textvariable=self._phone_var, width=30)
         self._phone_entry.pack(side="left", padx=(0, 10), ipady=5)
         self._phone_entry.bind("<Return>", lambda e: self._search())
 
@@ -118,7 +125,7 @@ class SearchOrdersFrame(tk.Frame):
                  font=FONTS["small"])
         self._tip_lbl.pack(anchor="w", pady=(8, 0))
 
-        # ── Date filter row ────────────────────────────────────────────────────
+        # ── Date filter row (standard modes) ───────────────────────────────────
         self._date_filter_frame = tk.Frame(search_card, bg=COLORS["card_bg"], pady=4)
         self._date_filter_frame.pack(anchor="w", pady=(4, 0))
 
@@ -144,8 +151,50 @@ class SearchOrdersFrame(tk.Frame):
                 command=self._apply_date_filter,
             ).pack(side="left", padx=(0, 14))
 
+        # ── Calendar date range row (Item Wash Status mode) ────────────────────
+        self._item_date_frame = tk.Frame(search_card, bg=COLORS["card_bg"], pady=4)
+        # Packed only when mode == "item_status"
+
+        tk.Label(self._item_date_frame, text="📅 Filter by Date:",
+                 bg=COLORS["card_bg"], fg=COLORS["text_dim"],
+                 font=FONTS["bold"]).pack(side="left", padx=(0, 12))
+
+        self._item_date_mode = tk.StringVar(value="all")
+        for val, lbl in [("all", "All Dates"), ("range", "Date Range:")]:
+            tk.Radiobutton(
+                self._item_date_frame, text=lbl, variable=self._item_date_mode, value=val,
+                bg=COLORS["card_bg"], fg=COLORS["text"],
+                selectcolor=COLORS["input_bg"],
+                activebackground=COLORS["card_bg"],
+                activeforeground=COLORS["text"],
+                font=FONTS["small"],
+                command=self._on_item_date_mode_change,
+            ).pack(side="left", padx=(0, 10))
+
+        tk.Label(self._item_date_frame, text="From:", bg=COLORS["card_bg"],
+                 fg=COLORS["text_dim"], font=FONTS["small_bold"]).pack(side="left", padx=(4, 6))
+        self._from_entry = _make_date_entry(self._item_date_frame)
+        self._from_entry.pack(side="left", padx=(0, 14), ipady=2)
+
+        tk.Label(self._item_date_frame, text="To:", bg=COLORS["card_bg"],
+                 fg=COLORS["text_dim"], font=FONTS["small_bold"]).pack(side="left", padx=(0, 6))
+        self._to_entry = _make_date_entry(self._item_date_frame)
+        self._to_entry.pack(side="left", padx=(0, 14), ipady=2)
+
+        for entry in (self._from_entry, self._to_entry):
+            if HAS_CAL:
+                entry.bind("<<DateEntrySelected>>", lambda e: self._on_item_date_selected())
+            entry.bind("<Return>", lambda e: self._on_item_date_selected(search_if_needed=True))
+
+        make_btn(self._item_date_frame, "Today", self._set_item_today, "neutral",
+                 font=FONTS["small"], padx=10, pady=3).pack(side="left", padx=(0, 6))
+        make_btn(self._item_date_frame, "This Week", self._set_item_this_week, "neutral",
+                 font=FONTS["small"], padx=10, pady=3).pack(side="left")
+
         self._raw_results = []
         self._query_desc = ""
+        self._active_query_desc = ""
+        self._has_searched = False
 
         # ── Results count + print ──────────────────────────────────────────────
         count_row = tk.Frame(body, bg=COLORS["bg"])
@@ -201,7 +250,7 @@ class SearchOrdersFrame(tk.Frame):
             "name":         "Tip: Enter the customer name (partial names work too)",
             "phone":        "Tip: Enter the customer phone number",
             "status":       "Tip: Select a status from the dropdown and click Search",
-            "item_status":  "Tip: Select 'Not Returned' to find orders with clothes currently in washing facilities",
+            "item_status":  "Tip: Select 'Not Returned' or 'Returned' and pick From/To dates (same date for a single day)",
         }
         icons = {"order_number": "🔢", "name": "🔍", "phone": "📱", "status": "📋", "item_status": "🧺"}
         self._tip_lbl.config(text=tips.get(mode, ""))
@@ -213,15 +262,22 @@ class SearchOrdersFrame(tk.Frame):
         self._date_filter_var.set("all")
         self._raw_results = []
         self._query_desc = ""
+        self._active_query_desc = ""
+        self._has_searched = False
         self._tree.delete(*self._tree.get_children())
         self._count_lbl.config(text="")
+        self._print_btn.config(state="disabled")
 
         if mode == "item_status":
             self._tree["displaycolumns"] = ("order_id", "order_date", "name",
                                              "item_detail", "unit_number")
+            self._date_filter_frame.pack_forget()
+            self._item_date_frame.pack(anchor="w", pady=(4, 0))
         else:
             self._tree["displaycolumns"] = ("order_id", "order_date", "name",
                                              "phone", "total_amount", "status", "payment_method")
+            self._item_date_frame.pack_forget()
+            self._date_filter_frame.pack(anchor="w", pady=(4, 0))
         self._hint.place(relx=0.5, rely=0.55, anchor="center")
 
         # Toggle between text entry, order status dropdown, and item wash status dropdown
@@ -255,6 +311,14 @@ class SearchOrdersFrame(tk.Frame):
             self._query_desc = f"status '{status}'"
 
         elif mode == "item_status":
+            if self._item_date_mode.get() == "range":
+                fd, td = self._get_item_dates()
+                if not fd or not td:
+                    messagebox.showwarning("Date Error", "Enter dates as DD-MM-YYYY.", parent=self)
+                    return
+                if fd > td:
+                    messagebox.showwarning("Date Error", "From date must be before or equal to To date.", parent=self)
+                    return
             item_st = self._item_status_var.get()
             returned_bool = (item_st == "Returned")
             self._item_status_filter_returned = returned_bool
@@ -293,21 +357,95 @@ class SearchOrdersFrame(tk.Frame):
             self._query_desc = f"phone '{query}'"
 
         self._raw_results = results
+        self._has_searched = True
         self._apply_date_filter()
 
-    def _apply_date_filter(self):
-        period = self._date_filter_var.get()
-        filtered = _filter_by_date(self._raw_results, period)
+    def _get_item_dates(self):
+        """Return (from_date, to_date) as YYYY-MM-DD strings."""
+        if HAS_CAL:
+            fd = self._from_entry.get_date().strftime("%Y-%m-%d")
+            td = self._to_entry.get_date().strftime("%Y-%m-%d")
+        else:
+            fd = _parse_date(self._from_entry.get())
+            td = _parse_date(self._to_entry.get())
+        return fd, td
+
+    def _set_item_date_widgets(self, from_dt, to_dt):
+        """Set both calendar/text date widgets to the given date/datetime objects."""
+        if HAS_CAL:
+            self._from_entry.set_date(from_dt)
+            self._to_entry.set_date(to_dt)
+        else:
+            self._from_entry.delete(0, "end")
+            self._from_entry.insert(0, from_dt.strftime("%d-%m-%Y"))
+            self._to_entry.delete(0, "end")
+            self._to_entry.insert(0, to_dt.strftime("%d-%m-%Y"))
+
+    def _on_item_date_mode_change(self):
+        if self._has_searched:
+            self._apply_date_filter()
+
+    def _on_item_date_selected(self, search_if_needed=False):
+        self._item_date_mode.set("range")
+        if self._has_searched:
+            fd, td = self._get_item_dates()
+            if fd and td and fd <= td:
+                self._apply_date_filter()
+            elif search_if_needed:
+                self._apply_date_filter(show_errors=True)
+        elif search_if_needed:
+            self._search()
+
+    def _set_item_today(self):
+        today = datetime.now().date()
+        self._set_item_date_widgets(today, today)
+        self._item_date_mode.set("range")
+        self._search()
+
+    def _set_item_this_week(self):
+        today = datetime.now().date()
+        week_start = today - timedelta(days=today.weekday())
+        week_end = week_start + timedelta(days=6)
+        self._set_item_date_widgets(week_start, week_end)
+        self._item_date_mode.set("range")
+        self._search()
+
+    def _apply_date_filter(self, show_errors=True):
+        if not self._has_searched:
+            return
+        if self._mode.get() == "item_status":
+            if self._item_date_mode.get() == "range":
+                fd, td = self._get_item_dates()
+                if not fd or not td:
+                    if show_errors:
+                        messagebox.showwarning("Date Error", "Enter dates as DD-MM-YYYY.", parent=self)
+                    return
+                if fd > td:
+                    if show_errors:
+                        messagebox.showwarning("Date Error", "From date must be before or equal to To date.", parent=self)
+                    return
+                filtered = _filter_by_date_range(self._raw_results, fd, td)
+                lbl = _fmt_date(fd) if fd == td else f"{_fmt_date(fd)} to {_fmt_date(td)}"
+                self._active_query_desc = f"{self._query_desc} ({lbl})"
+            else:
+                filtered = list(self._raw_results)
+                lbl = ""
+                self._active_query_desc = self._query_desc
+        else:
+            period = self._date_filter_var.get()
+            filtered = _filter_by_date(self._raw_results, period)
+            period_labels = {
+                "all": "All Dates",
+                "day": "Today",
+                "week": "Last 7 Days",
+                "month": "This Month",
+            }
+            lbl = period_labels.get(period, "") if period != "all" else ""
+            self._active_query_desc = f"{self._query_desc} ({lbl})" if lbl else self._query_desc
+
         row_count = self._populate(filtered)
-        period_labels = {
-            "all": "All Dates",
-            "day": "Today",
-            "week": "Last 7 Days",
-            "month": "This Month",
-        }
-        lbl = period_labels.get(period, "")
         txt = f"Found {row_count} result(s) for {self._query_desc}"
-        if period != "all":
+        if lbl:
             txt += f" ({lbl})"
         self._count_lbl.config(text=txt)
         # Enable/disable print button
@@ -320,9 +458,14 @@ class SearchOrdersFrame(tk.Frame):
         self._query_var.set("")
         self._phone_var.set("")
         self._date_filter_var.set("all")
+        self._item_date_mode.set("all")
+        today = datetime.now().date()
+        self._set_item_date_widgets(today, today)
         self._phone_frame.pack_forget()
         self._raw_results = []
         self._query_desc = ""
+        self._active_query_desc = ""
+        self._has_searched = False
         self._last_print_rows = []
         self._last_print_mode = ""
         self._tree.delete(*self._tree.get_children())
@@ -415,7 +558,7 @@ class SearchOrdersFrame(tk.Frame):
             from utils.report_pdf import generate_search_report
             generate_search_report(
                 self._last_print_rows,
-                self._query_desc,
+                self._active_query_desc or self._query_desc,
                 self._last_print_mode
             )
         except Exception as e:
@@ -471,6 +614,44 @@ def _search_by_phone(phone: str):
             ORDER BY o.order_id ASC
         """, (like,)).fetchall()
     return [dict(r) for r in rows]
+
+
+def _make_date_entry(parent):
+    """Create a themed DateEntry calendar widget (or plain DD-MM-YYYY Entry fallback)."""
+    if HAS_CAL:
+        return DateEntry(
+            parent, width=12, date_pattern="dd-mm-yyyy",
+            background=COLORS["input_bg"], foreground=COLORS["text"],
+            bordercolor=COLORS["border2"], headersbackground=COLORS["sidebar_bg"],
+            headersforeground=COLORS["accent"], weekendforeground=COLORS["danger_fg"],
+            othermonthforeground=COLORS["text_muted"],
+            selectbackground=COLORS["accent"], selectforeground=COLORS["card_bg"],
+            font=FONTS["default"],
+        )
+    entry = tk.Entry(
+        parent, width=12, bg=COLORS["input_bg"],
+        fg=COLORS["text"], relief="flat",
+        highlightthickness=1, highlightbackground=COLORS["border2"],
+        font=FONTS["default"],
+    )
+    entry.insert(0, datetime.now().strftime("%d-%m-%Y"))
+    return entry
+
+
+def _filter_by_date_range(rows, from_date: str, to_date: str):
+    """Filter list of order dicts to inclusive [from_date, to_date] YYYY-MM-DD range."""
+    return [r for r in rows if from_date <= (r.get("order_date") or "") <= to_date]
+
+
+def _parse_date(s: str):
+    """Parse DD-MM-YYYY or YYYY-MM-DD -> YYYY-MM-DD."""
+    s = (s or "").strip()
+    for fmt in ("%d-%m-%Y", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(s, fmt).strftime("%Y-%m-%d")
+        except ValueError:
+            continue
+    return ""
 
 
 def _filter_by_date(rows, period):

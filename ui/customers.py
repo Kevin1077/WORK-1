@@ -9,7 +9,7 @@ import time
 import logging
 
 from ui.theme   import COLORS, FONTS, STATUS_COLORS
-from ui.widgets import make_btn, make_entry, build_tree, center_window
+from ui.widgets import make_btn, make_entry, make_phone_entry, is_digits_only, build_tree, center_window
 from ui.order_details import OrderDetailsPopup
 import database as db
 
@@ -292,7 +292,7 @@ class CustomerFormDialog(tk.Toplevel):
         tk.Label(card, text="Phone Number *", bg=COLORS["card_bg"],
                  fg=COLORS["text"], font=FONTS["bold"]).grid(row=2, column=0, sticky="w", pady=(0, 2))
         self._phone_var = tk.StringVar(value=self.customer.get("phone", "") if self.customer else "")
-        self._phone_entry = make_entry(card, textvariable=self._phone_var, width=32)
+        self._phone_entry = make_phone_entry(card, textvariable=self._phone_var, width=32)
         self._phone_entry.grid(row=3, column=0, sticky="ew", pady=(0, 10))
 
         # Place / Area
@@ -337,8 +337,16 @@ class CustomerFormDialog(tk.Toplevel):
             self._phone_entry.focus_set()
             return
 
-        digits = "".join(c for c in phone if c.isdigit())
-        if len(digits) < 7:
+        if not is_digits_only(phone):
+            messagebox.showwarning(
+                "Validation Error",
+                "Phone number must contain only numbers (0-9).",
+                parent=self
+            )
+            self._phone_entry.focus_set()
+            return
+
+        if len(phone) < 7:
             messagebox.showwarning(
                 "Validation Error",
                 "Please enter a valid phone number (at least 7 to 10 digits).",
