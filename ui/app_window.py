@@ -31,6 +31,40 @@ class AppWindow:
         self._build_sidebar()
         self._create_frames()
         self.show_frame("dashboard")
+        self._setup_whatsapp_bg()
+
+    def _setup_whatsapp_bg(self):
+        """Register main-thread QR prompt handler and pre-warm Chromium quietly."""
+        def _show_qr_notice():
+            def _popup():
+                try:
+                    from tkinter import messagebox
+                    if self.root.winfo_exists():
+                        messagebox.showinfo(
+                            "WhatsApp Web — Initial Login Required",
+                            "A browser window has opened for WhatsApp Web.\n\n"
+                            "Please scan the QR code with your phone to log in.\n"
+                            "This is only needed once — your session stays logged in.\n\n"
+                            "Your chat will open automatically as soon as you scan.",
+                            parent=self.root,
+                        )
+                except Exception:
+                    pass
+            try:
+                self.root.after(0, _popup)
+            except Exception:
+                pass
+
+        def _init_bg():
+            try:
+                import whatsapp_web
+                whatsapp_web.set_qr_prompt_callback(_show_qr_notice)
+                whatsapp_web.prewarm()
+            except Exception:
+                pass
+
+        # Delay slightly so the main UI paints instantly first.
+        self.root.after(1500, _init_bg)
 
     # ── Window setup ──────────────────────────────────────────────────────────
 

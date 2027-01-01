@@ -378,11 +378,11 @@ class OrderDetailsPopup(tk.Toplevel):
         if self.refresh_cb:
             self.refresh_cb()
 
-        # Send WhatsApp ready notification (opens WhatsApp Web)
+        # Send WhatsApp ready notification (non-blocking; parent_window=self.master survives destroy)
         try:
-            from utils.receipt import send_whatsapp_ready_notification
+            from utils.receipt import send_whatsapp_ready_notification_async
             order = db.get_order_full(self.order_id)  # fresh data with new status
-            send_whatsapp_ready_notification(order, parent_window=self)
+            send_whatsapp_ready_notification_async(order, parent_window=self.master)
         except Exception as exc:
             messagebox.showerror("WhatsApp Error", str(exc), parent=self)
 
@@ -411,8 +411,8 @@ class OrderDetailsPopup(tk.Toplevel):
         order = db.get_order_full(self.order_id)
         if order:
             try:
-                from utils.receipt import send_whatsapp_receipt
-                send_whatsapp_receipt(order, parent_window=self)
+                from utils.receipt import send_whatsapp_receipt_async
+                send_whatsapp_receipt_async(order, parent_window=self)
             except Exception as e:
                 p = self if hasattr(self, "winfo_exists") and self.winfo_exists() else None
                 messagebox.showerror("WhatsApp Error", str(e), parent=p)

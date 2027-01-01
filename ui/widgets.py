@@ -1,6 +1,7 @@
 """
 ui/widgets.py — Shared reusable widget helpers for Étoffe Laundry UI
 """
+import threading
 import tkinter as tk
 from tkinter import ttk
 from ui.theme import COLORS, FONTS
@@ -314,3 +315,106 @@ class Tooltip:
         if self._tip:
             self._tip.destroy()
             self._tip = None
+
+
+# ── Non-blocking background task helper ───────────────────────────────────────
+
+def _resolve_scheduler(parent):
+    """Return a live Tk widget that can safely schedule callbacks via .after()."""
+    if parent is not None:
+        try:
+            if hasattr(parent, "winfo_exists") and parent.winfo_exists():
+                return parent.winfo_toplevel()
+        except Exception:
+            pass
+    root = getattr(tk, "_default_root", None)
+    if root is not None:
+        try:
+            if root.winfo_exists():
+                return root
+        except Exception:
+            pass
+    return None
+
+
+def _create_busy_dialog(parent, text: str):
+    """Create a lightweight non-blocking progress dialog (no grab_set)."""
+    scheduler = _resolve_scheduler(parent)
+    if scheduler is None:
+        return None
+    try:
+        win = tk.Toplevel(scheduler)
+        win.title("Please Wait")
+        win.resizable(False, False)
+        win.configure(bg=COLORS["card_bg"])
+        try:
+            win.transient(scheduler)
+        except Exception:
+            pass
+
+        body = tk.Frame(win, bg=COLORS["card_bg"], padx=22, pady=16)
+        body.pack(fill="both", expand=True)
+
+        lbl = tk.Label(
+            body, text=text, bg=COLORS["card_bg"],
+            fg=COLORS["text"], font=FONTS["bold"], anchor="w", justify="left",
+        )
+        lbl.pack(fill="x", pady=(0, 10))
+
+        pbar = ttk.Progressbar(body, mode="indeterminate", length=280)
+        pbar.pack(fill="x")
+        pbar.start(12)
+
+        center_window(win, default_w=340, default_h=105, min_w=300, min_h=95)
+        win.update_idletasks()
+        return win
+    except Exception:
+        return None
+
+
+def run_async(parent, task_fn, on_success=None, on_error=None, busy_text: str | None = None):
+    """
+    Execute task_fn() on a daemon thread without freezing the Tkinter UI thread.
+
+    Callbacks (on_success(result) / on_error(exc)) are always marshaled back
+    onto the main Tk event loop via .after(0, ...). Uses the root window as the
+    scheduler fallback so closing a child Toplevel mid-task does not drop errors
+    or callbacks.
+    """
+    scheduler = _resolve_scheduler(parent)
+    busy_win = _create_busy_dialog(scheduler, busy_text) if busy_text else None
+
+    def _close_busy():
+        if busy_win is not None:
+            try:
+                if busy_win.winfo_exists():
+                    busy_win.destroy()
+            except Exception:
+                pass
+
+    def _dispatch(fn, arg):
+        target = _resolve_scheduler(scheduler)
+        if target is None:
+            return
+
+        def _finish():
+            _close_busy()
+            if fn is not None:
+                fn(arg)
+
+        try:
+            target.after(0, _finish)
+        except Exception:
+            pass
+
+    def _worker():
+        try:
+            result = task_fn()
+        except Exception as exc:
+            _dispatch(on_error, exc)
+        else:
+            _dispatch(on_success, result)
+
+    t = threading.Thread(target=_worker, daemon=True)
+    t.start()
+    return t

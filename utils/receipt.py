@@ -117,6 +117,52 @@ def _strip_country_code(phone: str) -> str:
         digits = digits[2:]
     return digits
 
+# Cached white logo for WhatsApp receipt navy headers (avoids per-receipt pixel loop)
+_CACHED_WHITE_LOGO: Image.Image | None = None
+_WHITE_LOGO_LOADED: bool = False
+_WA_PNG_MAX_WIDTH = 1050
+
+
+def _get_cached_white_logo() -> Image.Image | None:
+    """Load and cache the white-tinted logo image once per process."""
+    global _CACHED_WHITE_LOGO, _WHITE_LOGO_LOADED
+    if _WHITE_LOGO_LOADED:
+        return _CACHED_WHITE_LOGO
+    _WHITE_LOGO_LOADED = True
+    base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    logo_candidates = [
+        os.path.join(base_dir, "assets", "etoffe_logo_color_transparent.png"),
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "etoffe_logo_color_transparent.png"),
+        os.path.join("assets", "etoffe_logo_color_transparent.png"),
+        os.path.abspath("assets/etoffe_logo_color_transparent.png"),
+    ]
+    for cand in logo_candidates:
+        if cand and os.path.exists(cand):
+            try:
+                raw = Image.open(cand).convert("RGBA")
+                px = raw.getdata()
+                white_px = [
+                    (255, 255, 255, p[3]) if p[3] > 10 else (0, 0, 0, 0)
+                    for p in px
+                ]
+                raw.putdata(white_px)
+                bbox = raw.getbbox()
+                _CACHED_WHITE_LOGO = raw.crop(bbox) if bbox else raw
+                break
+            except Exception:
+                pass
+    return _CACHED_WHITE_LOGO
+
+
+def _save_whatsapp_png(img: Image.Image, output_path: str) -> None:
+    """Downscale WhatsApp-only receipt PNGs for faster preview/upload while keeping text crisp."""
+    if img.width > _WA_PNG_MAX_WIDTH:
+        ratio = _WA_PNG_MAX_WIDTH / img.width
+        target_h = max(1, int(img.height * ratio))
+        img = img.resize((_WA_PNG_MAX_WIDTH, target_h), Image.Resampling.LANCZOS)
+    img.save(output_path, "PNG", optimize=True)
+
+
 def _build_whatsapp_receipt_image(order_data: dict) -> Image.Image:
     """
     Build and return a PNG PIL Image of the WhatsApp receipt.
@@ -185,31 +231,8 @@ def _build_whatsapp_receipt_image(order_data: dict) -> Image.Image:
     # Navy rectangle — full canvas width
     draw.rectangle([0, 0, w, navy_h], fill=NAVY)
 
-    # Load logo and build a full-white version for the navy background
-    base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    logo_candidates = [
-        os.path.join(base_dir, "assets", "etoffe_logo_color_transparent.png"),
-        os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "etoffe_logo_color_transparent.png"),
-        os.path.join("assets", "etoffe_logo_color_transparent.png"),
-        os.path.abspath("assets/etoffe_logo_color_transparent.png"),
-    ]
-    logo_img = None
-    for cand in logo_candidates:
-        if cand and os.path.exists(cand):
-            try:
-                raw = Image.open(cand).convert("RGBA")
-                # Make every visible pixel white so the logo shows clearly on navy
-                px = raw.getdata()
-                white_px = [
-                    (255, 255, 255, p[3]) if p[3] > 10 else (0, 0, 0, 0)
-                    for p in px
-                ]
-                raw.putdata(white_px)
-                bbox = raw.getbbox()
-                logo_img = raw.crop(bbox) if bbox else raw
-                break
-            except Exception:
-                pass
+    # Load cached full-white logo for the navy background
+    logo_img = _get_cached_white_logo()
 
     # Fit logo inside navy block with generous padding
     max_logo_w = int(w * 0.55)
@@ -523,7 +546,7 @@ def generate_whatsapp_receipt_pages(order_data: dict) -> list:
             f"etoffe_wa_receipt_{order_id}_pg{page_idx + 1}.png"
         )
         img = _build_whatsapp_receipt_image(page_data)
-        img.save(page_path, "PNG", dpi=(300, 300))
+        _save_whatsapp_png(img, page_path)
         pages.append(page_path)
 
     return pages
@@ -543,7 +566,7 @@ def generate_whatsapp_receipt(order_data: dict, output_path: str = None) -> str:
         )
 
     img = _build_whatsapp_receipt_image(order_data)
-    img.save(output_path, "PNG", dpi=(300, 300))
+    _save_whatsapp_png(img, output_path)
     return output_path
 
 
@@ -1424,6 +1447,132 @@ def _valid_parent(parent_window):
     return None
 
 
+def _is_user_closed_error(exc: Exception) -> bool:
+    """Ignore only genuine manual tab/window-close errors, never real launch/lock errors."""
+    try:
+        from whatsapp_web import is_user_closed_error
+        return is_user_closed_error(exc)
+    except Exception:
+        err = str(exc).lower()
+        return any(
+            p in err
+            for p in (
+                "target page, context or browser has been closed",
+                "target closed",
+                "browser tab was closed",
+                "page has been closed",
+                "context has been closed",
+            )
+        )
+
+
+def _prepare_whatsapp_receipt_caption(order_data: dict, num_pages: int) -> str:
+    customer_name = order_data.get("name") or "Customer"
+    order_id = order_data.get("order_id", "")
+    if num_pages == 1:
+        return (
+            f"Hello {customer_name},\n\n"
+            f"Here is your receipt for Order #{order_id}.\n\n"
+            f"Thank you for choosing ÉTOFFE LAUNDRY STUDIO 😊"
+        )
+    return (
+        f"Hello {customer_name},\n\n"
+        f"Here is your receipt for Order #{order_id} ({num_pages} pages).\n\n"
+        f"Thank you for choosing ÉTOFFE LAUNDRY STUDIO 😊"
+    )
+
+
+def _build_ready_message(order_data: dict) -> str:
+    customer = order_data.get("name") or "Customer"
+    return (
+        f"Hello {customer},\n\n"
+        f"Your ÉTOFFE LAUNDRY STUDIO order #{order_data['order_id']} is ready for pickup.\n\n"
+        "Thank you!"
+    )
+
+
+def send_whatsapp_receipt_async(order_data: dict, parent_window=None) -> None:
+    """Generate receipt PNG(s) and attach them in WhatsApp Web off the UI thread."""
+    from tkinter import messagebox
+    from ui.widgets import run_async
+
+    if not order_data:
+        return
+
+    try:
+        digits = normalize_whatsapp_phone(order_data.get("phone"))
+    except ValueError as exc:
+        messagebox.showerror("WhatsApp Error", str(exc), parent=_valid_parent(parent_window))
+        return
+
+    order_snapshot = dict(order_data)
+
+    def _task():
+        data = order_snapshot
+        if not data.get("items"):
+            try:
+                import database as db
+                full_order = db.get_order_full(data["order_id"])
+                if full_order:
+                    data = full_order
+            except Exception:
+                pass
+        image_paths = generate_whatsapp_receipt_pages(data)
+        caption = _prepare_whatsapp_receipt_caption(data, len(image_paths))
+        from whatsapp_web import send_receipt, send_receipt_pages
+        if len(image_paths) == 1:
+            send_receipt(digits, image_paths[0], caption)
+        else:
+            send_receipt_pages(digits, image_paths, caption)
+        return image_paths[0] if image_paths else None
+
+    def _on_error(exc):
+        if _is_user_closed_error(exc):
+            return
+        messagebox.showerror("WhatsApp Web Error", str(exc), parent=_valid_parent(parent_window))
+
+    run_async(
+        parent_window,
+        _task,
+        on_error=_on_error,
+        busy_text="Preparing WhatsApp receipt...\nYou can continue using the app.",
+    )
+
+
+def send_whatsapp_ready_notification_async(order_data: dict, parent_window=None) -> bool:
+    """Open a WhatsApp Web ready-order notification off the UI thread."""
+    from tkinter import messagebox
+    from ui.widgets import run_async
+
+    if not order_data:
+        return False
+
+    try:
+        digits = normalize_whatsapp_phone(order_data.get("phone"))
+    except ValueError as exc:
+        messagebox.showerror("WhatsApp Error", str(exc), parent=_valid_parent(parent_window))
+        return False
+
+    message = _build_ready_message(order_data)
+
+    def _task():
+        from whatsapp_web import prepare_message
+        prepare_message(digits, message)
+
+    def _on_error(exc):
+        if _is_user_closed_error(exc):
+            return
+        messagebox.showerror("WhatsApp Web Error", str(exc), parent=_valid_parent(parent_window))
+
+    run_async(
+        parent_window,
+        _task,
+        on_error=_on_error,
+        busy_text="Opening WhatsApp notification...\nYou can continue using the app.",
+    )
+    return True
+
+
 def send_whatsapp_receipt(order_data: dict, parent_window=None) -> str | None:
     """
     Generate paginated receipt images and prepare a WhatsApp Web chat.
@@ -1455,25 +1604,12 @@ def send_whatsapp_receipt(order_data: dict, parent_window=None) -> str | None:
 
     # Generate paginated WhatsApp receipt images
     image_paths = generate_whatsapp_receipt_pages(order_data)
+    caption = _prepare_whatsapp_receipt_caption(order_data, len(image_paths))
 
-    customer_name = order_data.get("name") or "Customer"
-    order_id = order_data.get("order_id", "")
-    num_pages = len(image_paths)
-
-    if num_pages == 1:
-        caption = (
-            f"Hello {customer_name},\n\n"
-            f"Here is your receipt for Order #{order_id}.\n\n"
-            f"Thank you for choosing ÉTOFFE LAUNDRY STUDIO 😊"
-        )
+    if len(image_paths) == 1:
         _open_whatsapp_receipt_manual(digits, caption, image_paths[0], parent_window)
         return image_paths[0]
     else:
-        caption = (
-            f"Hello {customer_name},\n\n"
-            f"Here is your receipt for Order #{order_id} ({num_pages} pages).\n\n"
-            f"Thank you for choosing ÉTOFFE LAUNDRY STUDIO 😊"
-        )
         _open_whatsapp_receipt_pages_manual(digits, caption, image_paths, parent_window)
         return image_paths[0]
 
@@ -1488,12 +1624,7 @@ def send_whatsapp_ready_notification(order_data: dict, parent_window=None) -> bo
         messagebox.showerror("WhatsApp Error", str(exc), parent=_valid_parent(parent_window))
         return False
 
-    customer = order_data.get("name") or "Customer"
-    message = (
-        f"Hello {customer},\n\n"
-        f"Your ÉTOFFE LAUNDRY STUDIO order #{order_data['order_id']} is ready for pickup.\n\n"
-        "Thank you!"
-    )
+    message = _build_ready_message(order_data)
     _open_whatsapp_text_manual(digits, message, parent_window)
     return True
 
@@ -1511,7 +1642,7 @@ def prompt_whatsapp_ready_notification(order_data: dict, parent_window=None) -> 
         parent=_valid_parent(parent_window),
     ):
         return False
-    return send_whatsapp_ready_notification(order_data, parent_window)
+    return send_whatsapp_ready_notification_async(order_data, parent_window)
 
 
 def _open_whatsapp_receipt_manual(digits: str, caption: str, image_path: str, parent_window=None):
@@ -1521,9 +1652,7 @@ def _open_whatsapp_receipt_manual(digits: str, caption: str, image_path: str, pa
         from whatsapp_web import send_receipt
         send_receipt(digits, image_path, caption)
     except Exception as exc:
-        # Silently ignore errors from user closing the browser — that's normal workflow
-        err = str(exc).lower()
-        if "closed" in err or "target page" in err or "browser" in err:
+        if _is_user_closed_error(exc):
             return
         messagebox.showerror("WhatsApp Web Error", str(exc), parent=_valid_parent(parent_window))
         return
@@ -1540,8 +1669,7 @@ def _open_whatsapp_receipt_pages_manual(digits: str, caption: str, image_paths: 
         from whatsapp_web import send_receipt_pages
         send_receipt_pages(digits, image_paths, caption)
     except Exception as exc:
-        err = str(exc).lower()
-        if "closed" in err or "target page" in err or "browser" in err:
+        if _is_user_closed_error(exc):
             return
         messagebox.showerror("WhatsApp Web Error", str(exc), parent=_valid_parent(parent_window))
         return
@@ -1554,9 +1682,7 @@ def _open_whatsapp_text_manual(digits: str, message: str, parent_window=None):
         from whatsapp_web import prepare_message
         prepare_message(digits, message)
     except Exception as exc:
-        # Silently ignore errors from user closing the browser — that's normal workflow
-        err = str(exc).lower()
-        if "closed" in err or "target page" in err or "browser" in err:
+        if _is_user_closed_error(exc):
             return
         messagebox.showerror("WhatsApp Web Error", str(exc), parent=_valid_parent(parent_window))
         return

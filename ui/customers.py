@@ -686,19 +686,30 @@ class CustomerMessageDialog(tk.Toplevel):
             return
 
         phone = self.customer["phone"]
+        parent_ref = self.master
         self.destroy()
 
-        def _bg_send():
-            try:
-                from whatsapp_web import prepare_message
-                prepare_message(phone, text)
-            except Exception as exc:
-                err = str(exc).lower()
-                if "closed" in err or "target page" in err or "browser" in err:
-                    return
-                messagebox.showerror("WhatsApp Error", f"Could not prepare WhatsApp message:\n{exc}")
+        from ui.widgets import run_async
 
-        threading.Thread(target=_bg_send, daemon=True).start()
+        def _task():
+            from whatsapp_web import prepare_message
+            prepare_message(phone, text)
+
+        def _on_error(exc):
+            try:
+                from whatsapp_web import is_user_closed_error
+                if is_user_closed_error(exc):
+                    return
+            except Exception:
+                pass
+            messagebox.showerror("WhatsApp Error", f"Could not prepare WhatsApp message:\n{exc}")
+
+        run_async(
+            parent_ref,
+            _task,
+            on_error=_on_error,
+            busy_text="Opening WhatsApp message...\nYou can continue using the app.",
+        )
 
 
 # ── Bulk Message Dialog (Broadcast to All/Selected) ───────────────────────────
@@ -861,13 +872,16 @@ class BulkProgressDialog(tk.Toplevel):
         self.message = message
         self.succeeded = []
         self.failed = []
+        self._cancel_event = threading.Event()
+        self._cancelled = False
 
         self.title("Sending WhatsApp Broadcast...")
-        self.geometry("450x220")
+        self.geometry("460x260")
         self.resizable(False, False)
         self.configure(bg=COLORS["bg"])
         self.grab_set()
         self.focus_set()
+        self.protocol("WM_DELETE_WINDOW", self._request_cancel)
 
         self._build()
         self._center()
@@ -878,7 +892,7 @@ class BulkProgressDialog(tk.Toplevel):
     def _center(self):
         if not self.winfo_exists():
             return
-        center_window(self, default_w=400, default_h=180, min_w=350, min_h=150)
+        center_window(self, default_w=420, default_h=230, min_w=360, min_h=200)
 
     def _build(self):
         body = tk.Frame(self, bg=COLORS["card_bg"], padx=20, pady=20)
@@ -894,22 +908,48 @@ class BulkProgressDialog(tk.Toplevel):
         self.pbar = ttk.Progressbar(body, orient="horizontal", mode="determinate", maximum=len(self.targets))
         self.pbar.pack(fill="x", pady=(0, 10))
 
-        self.sub_lbl = tk.Label(body, text=f"0 of {len(self.targets)} completed", bg=COLORS["card_bg"],
+        footer = tk.Frame(body, bg=COLORS["card_bg"])
+        footer.pack(fill="x", pady=(4, 0))
+
+        self.sub_lbl = tk.Label(footer, text=f"0 of {len(self.targets)} completed", bg=COLORS["card_bg"],
                                fg=COLORS["text_dim"], font=FONTS["small"])
-        self.sub_lbl.pack(anchor="w")
+        self.sub_lbl.pack(side="left")
+
+        self.cancel_btn = make_btn(footer, "Cancel", self._request_cancel, "danger")
+        self.cancel_btn.pack(side="right")
+
+    def _request_cancel(self):
+        if not self._cancel_event.is_set():
+            self._cancel_event.set()
+            self._cancelled = True
+            try:
+                if self.winfo_exists():
+                    self.status_lbl.config(text="Cancelling after current message...")
+                    self.cancel_btn.config(state="disabled")
+            except Exception:
+                pass
 
     def _update_progress(self, current_idx, total, current_name, current_phone):
         def _ui():
+            if not self.winfo_exists():
+                return
             self.pbar["value"] = current_idx
             self.status_lbl.config(text=f"Sending {current_idx} of {total}: {current_name} ({current_phone})")
-            self.sub_lbl.config(text=f"Completed {current_idx} of {total}")
-        self.after(0, _ui)
+            self.sub_lbl.config(text=f"Completed {current_idx - 1} of {total}")
+        try:
+            if self.winfo_exists():
+                self.after(0, _ui)
+        except Exception:
+            pass
 
     def _run_bulk_send(self):
         from whatsapp_web import send_message  # auto-send variant for broadcast
 
         total = len(self.targets)
         for i, cust in enumerate(self.targets, start=1):
+            if self._cancel_event.is_set():
+                break
+
             phone = cust["phone"]
             name = cust["name"]
             self._update_progress(i, total, name, phone)
@@ -922,18 +962,30 @@ class BulkProgressDialog(tk.Toplevel):
                 LOGGER.error("Bulk auto-send failed for %s (%s): %s", name, phone, exc)
                 self.failed.append((cust, str(exc)))
 
-            # Delay between recipients so WhatsApp Web fully loads the next chat
-            if i < total:
-                time.sleep(3.0)
+            # Interruptible delay between recipients so WhatsApp Web stays stable
+            if i < total and self._cancel_event.wait(timeout=1.5):
+                break
 
-        self.after(0, self._on_finished)
+        try:
+            if self.winfo_exists():
+                self.after(0, self._on_finished)
+        except Exception:
+            pass
 
     def _on_finished(self):
-        self.destroy()
+        parent = self.master
+        try:
+            if self.winfo_exists():
+                self.destroy()
+        except Exception:
+            pass
         succ_cnt = len(self.succeeded)
         fail_cnt = len(self.failed)
 
-        summary_msg = "WhatsApp Broadcast Complete!\n\n"
+        if self._cancelled:
+            summary_msg = "WhatsApp Broadcast Cancelled.\n\n"
+        else:
+            summary_msg = "WhatsApp Broadcast Complete!\n\n"
         summary_msg += f"✅ Successfully sent: {succ_cnt}\n"
         if fail_cnt > 0:
             summary_msg += f"❌ Failed: {fail_cnt}\n\nFailed Recipients:\n"
@@ -941,7 +993,7 @@ class BulkProgressDialog(tk.Toplevel):
                 summary_msg += f"• {cust['name']} ({cust['phone']}): {err}\n"
             if fail_cnt > 5:
                 summary_msg += f"... and {fail_cnt - 5} more."
-        else:
+        elif not self._cancelled:
             summary_msg += "All messages were sent successfully!"
 
-        messagebox.showinfo("Broadcast Summary", summary_msg)
+        messagebox.showinfo("Broadcast Summary", summary_msg, parent=parent if parent and parent.winfo_exists() else None)

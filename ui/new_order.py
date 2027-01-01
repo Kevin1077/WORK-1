@@ -889,8 +889,8 @@ class NewOrderFrame(tk.Frame):
 
         def _whatsapp_rec():
             try:
-                from utils.receipt import send_whatsapp_receipt
-                send_whatsapp_receipt(order, parent_window=win)
+                from utils.receipt import send_whatsapp_receipt_async
+                send_whatsapp_receipt_async(order, parent_window=win)
             except Exception as e:
                 messagebox.showerror("WhatsApp Error", str(e), parent=win)
 
